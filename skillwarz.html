@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SkillWarz</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#05060a; font-family:Arial,sans-serif; color:#cfe; }
+  #hud { position:fixed; inset:0; pointer-events:none; }
+  #crosshair { position:absolute; left:50%; top:50%; width:16px; height:16px; transform:translate(-50%,-50%); }
+  #crosshair::before,#crosshair::after{content:"";position:absolute;background:#8ff;}
+  #crosshair::before{left:7px;top:0;width:2px;height:16px;} #crosshair::after{top:7px;left:0;height:2px;width:16px;}
+  #bars { position:absolute; left:16px; top:16px; width:260px; }
+  .label { font-size:13px; margin:6px 0 2px; text-shadow:0 0 6px #0ff; }
+  .bar { height:14px; background:#1a1a2a; border:1px solid #5ff; }
+  .fill { height:100%; }
+  #healthFill { background:#ff3766; width:100%; }
+  #armorFill { background:#32aaff; width:100%; }
+  #ammo { position:absolute; right:18px; bottom:16px; font-size:24px; text-shadow:0 0 10px #0ff; }
+  #score { position:absolute; top:14px; left:50%; transform:translateX(-50%); font-size:26px; text-shadow:0 0 10px #0ff; }
+  #feed { position:absolute; right:16px; top:16px; width:260px; text-align:right; font-size:14px; }
+  #scoreboard { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); background:#000c; border:1px solid #5ff; padding:16px; min-width:260px; display:none; }
+  #overlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:radial-gradient(#0008,#000e); pointer-events:auto; }
+  #overlay button { padding:14px 22px; font-size:20px; border:1px solid #5ff; color:#5ff; background:#111; cursor:pointer; }
+  #flash { position:absolute; inset:0; background:#f003; opacity:0; transition:opacity .08s; }
+</style>
+</head>
+<body>
+<div id="overlay"><button id="startBtn">Click to Deploy in SkillWarz</button></div>
+<div id="hud">
+  <div id="score">Score: 0 | Time: 3:00</div>
+  <div id="bars">
+    <div class="label">HEALTH</div><div class="bar"><div class="fill" id="healthFill"></div></div>
+    <div class="label">ARMOR</div><div class="bar"><div class="fill" id="armorFill"></div></div>
+  </div>
+  <div id="feed"></div>
+  <div id="ammo">30 / 90</div>
+  <div id="crosshair"></div>
+  <div id="scoreboard"></div>
+  <div id="flash"></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+const scene = new THREE.Scene(); scene.fog = new THREE.Fog(0x05060a, 25, 120);
+const camera = new THREE.PerspectiveCamera(80, innerWidth/innerHeight, 0.1, 500);
+const renderer = new THREE.WebGLRenderer({antialias:true}); renderer.setSize(innerWidth,innerHeight); document.body.appendChild(renderer.domElement);
+renderer.setClearColor(0x05060a);
+scene.add(new THREE.AmbientLight(0x5588aa, .45)); const dl = new THREE.DirectionalLight(0x55ddff,.8); dl.position.set(8,15,10); scene.add(dl);
+const neon = new THREE.MeshBasicMaterial({color:0x00e5ff});
+const mapCol=[]; const pickups=[]; const pads=[]; const teles=[]; const bullets=[];
+const player={pos:new THREE.Vector3(0,2,0), vel:new THREE.Vector3(), yaw:0,pitch:0,onGround:false,health:100,armor:100,kills:0,alive:true,respawnAt:0,sprint:false,crouch:false,slideT:0,weapon:0,reloading:false,reloadAt:0,lastShot:0};
+const weapons=[
+  {name:'AR',clip:30,reserve:90,max:30,rate:11,damage:16,spread:0.01,recoil:0.004,reload:1300,pellets:1},
+  {name:'Shotgun',clip:8,reserve:32,max:8,rate:1.1,damage:15,spread:0.09,recoil:0.02,reload:1700,pellets:8},
+  {name:'Sniper',clip:5,reserve:20,max:5,rate:.8,damage:92,spread:0.002,recoil:0.028,reload:2100,pellets:1}
+];
+function mkBox(x,y,z,w,h,d,m=0x161a2b){const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color:m})); mesh.position.set(x,y,z); scene.add(mesh); mapCol.push({min:new THREE.Vector3(x-w/2,y-h/2,z-d/2),max:new THREE.Vector3(x+w/2,y+h/2,z+d/2)}); return mesh;}
+mkBox(0,-2,0,110,2,110,0x0c1020);
+for(let i=0;i<14;i++) mkBox((Math.random()-.5)*80,2,(Math.random()-.5)*80,8+Math.random()*8,4+Math.random()*6,8+Math.random()*8,0x121931);
+mkBox(-30,5,0,20,2,8,0x15253e); mkBox(24,7,-12,16,2,16,0x15253e);
+for(let i=0;i<4;i++){let p=mkBox(-40+i*26,0.2,35,6,.4,6,0x12ffcc); pads.push({x:p.position.x,z:p.position.z,r:3});}
+teles.push({a:new THREE.Vector3(-45,1,-40),b:new THREE.Vector3(42,1,42)});
+for(const t of teles){const g=new THREE.TorusGeometry(2,.35,8,18); const m=new THREE.MeshBasicMaterial({color:0xc14dff}); const r1=new THREE.Mesh(g,m),r2=new THREE.Mesh(g,m); r1.position.copy(t.a); r2.position.copy(t.b); r1.rotation.x=r2.rotation.x=Math.PI/2; scene.add(r1,r2);}
+function spawnPickup(type,x,z){const c={health:0x42ff7b,armor:0x42a5ff,ammo:0xffea47,bonus:0xff4df5}[type]; const m=new THREE.Mesh(new THREE.OctahedronGeometry(1),new THREE.MeshLambertMaterial({color:c,emissive:c,emissiveIntensity:.35})); m.position.set(x,1,z); scene.add(m); pickups.push({type,mesh:m,live:true,respawn:0});}
+for(let i=0;i<10;i++) spawnPickup(['health','armor','ammo','bonus'][i%4],(Math.random()-.5)*90,(Math.random()-.5)*90);
+const bots=[];
+function spawnBot(id){const b={id,name:'Bot '+id,pos:new THREE.Vector3((Math.random()-.5)*70,1,(Math.random()-.5)*70),vel:new THREE.Vector3(),health:100,alive:true,respawn:0,cool:0,target:new THREE.Vector3()}; b.mesh=new THREE.Mesh(new THREE.CapsuleGeometry(.7,1.4,4,8),new THREE.MeshLambertMaterial({color:0xff507e})); b.mesh.position.copy(b.pos).add(new THREE.Vector3(0,1,0)); scene.add(b.mesh); bots.push(b);} for(let i=1;i<=4;i++)spawnBot(i);
+const keys={}; onkeydown=e=>{keys[e.code]=true; if(e.code==='Digit1')player.weapon=0;if(e.code==='Digit2')player.weapon=1;if(e.code==='Digit3')player.weapon=2;if(e.code==='KeyR')startReload(); if(e.code==='Tab'){e.preventDefault();scoreboard.style.display='block';}};
+onkeyup=e=>{keys[e.code]=false;if(e.code==='Tab')scoreboard.style.display='none';};
+onwheel=e=>{player.weapon=(player.weapon+(e.deltaY>0?1:-1)+3)%3};
+const overlay=document.getElementById('overlay');const startBtn=document.getElementById('startBtn');
+startBtn.onclick=()=>renderer.domElement.requestPointerLock(); document.addEventListener('pointerlockchange',()=>overlay.style.display=document.pointerLockElement?'none':'flex');
+document.addEventListener('mousemove',e=>{if(document.pointerLockElement!==renderer.domElement)return; player.yaw-=e.movementX*0.0022; player.pitch-=e.movementY*0.0022; player.pitch=Math.max(-1.45,Math.min(1.45,player.pitch));});
+let firing=false; onmousedown=e=>{if(e.button===0)firing=true;if(e.button===2)camera.fov=weapons[player.weapon].name==='Sniper'?35:65;}; onmouseup=e=>{if(e.button===0)firing=false;if(e.button===2)camera.fov=80;}; oncontextmenu=e=>e.preventDefault();
+function feed(t){const d=document.createElement('div'); d.textContent=t; feedEl.prepend(d); while(feedEl.children.length>6)feedEl.lastChild.remove();}
+const healthFill=healthFill= document.getElementById('healthFill'),armorFill=document.getElementById('armorFill'),ammoEl=document.getElementById('ammo'),scoreEl=document.getElementById('score'),feedEl=document.getElementById('feed'),scoreboard=document.getElementById('scoreboard'),flash=document.getElementById('flash');
+function startReload(){const w=weapons[player.weapon]; if(player.reloading||w.clip===w.max||w.reserve<=0) return; player.reloading=true; player.reloadAt=performance.now()+w.reload;}
+function shoot(){const t=performance.now(),w=weapons[player.weapon]; if(player.reloading||!player.alive||w.clip<=0||t-player.lastShot<1000/w.rate)return; w.clip--; player.lastShot=t; player.pitch+=w.recoil*(Math.random()*.7+1);
+for(let p=0;p<w.pellets;p++){const dir=new THREE.Vector3(0,0,-1).applyEuler(new THREE.Euler(player.pitch+(Math.random()-.5)*w.spread,player.yaw+(Math.random()-.5)*w.spread,0,'YXZ')); const ray=new THREE.Ray(player.pos.clone().add(new THREE.Vector3(0,1.4,0)),dir);
+for(const b of bots) if(b.alive){const to=b.pos.clone().sub(ray.origin); const proj=to.dot(dir); if(proj>0&&proj<90){const closest=ray.origin.clone().add(dir.clone().multiplyScalar(proj)); if(closest.distanceTo(b.pos)<1.4){b.health-=w.damage; if(b.health<=0){b.alive=false;b.respawn=t+3000;b.mesh.visible=false; player.kills++; feed('You killed '+b.name);} break; }}}
+}
+if(w.clip===0)startReload();}
+function hurt(dmg,who){let rem=dmg; if(player.armor>0){const ab=Math.min(player.armor,rem*.7); player.armor-=ab; rem-=ab;} player.health-=rem; flash.style.opacity=.45; setTimeout(()=>flash.style.opacity=0,60); if(player.health<=0&&player.alive){player.alive=false; player.respawnAt=performance.now()+3000; feed(who+' eliminated you');}}
+function collide(pos){for(const c of mapCol){if(pos.x>c.min.x&&pos.x<c.max.x&&pos.y>c.min.y&&pos.y<c.max.y&&pos.z>c.min.z&&pos.z<c.max.z) return true;} return false;}
+let timeLeft=180,last=performance.now(),gameOver=false;
+function loop(){requestAnimationFrame(loop); const now=performance.now(),dt=Math.min(.033,(now-last)/1000); last=now;
+if(!gameOver){timeLeft-=dt; if(timeLeft<=0||player.kills>=20){gameOver=true; feed(player.kills>=20?'Victory! 20 kills reached':'Time up!');}}
+if(player.reloading&&now>player.reloadAt){const w=weapons[player.weapon];const need=w.max-w.clip;const take=Math.min(need,w.reserve);w.clip+=take;w.reserve-=take; player.reloading=false;}
+if(player.alive){let dir=new THREE.Vector3((keys.KeyD?1:0)-(keys.KeyA?1:0),0,(keys.KeyS?1:0)-(keys.KeyW?1:0)); if(dir.lengthSq())dir.normalize(); dir.applyAxisAngle(new THREE.Vector3(0,1,0),player.yaw);
+player.sprint=keys.ShiftLeft&&keys.KeyW; player.crouch=keys.KeyC; const speed=player.crouch?8:player.sprint?17:12; player.vel.x += dir.x*speed*dt*8; player.vel.z += dir.z*speed*dt*8; if(player.crouch&&player.sprint&&player.slideT<=0)player.slideT=.55; if(player.slideT>0){player.slideT-=dt; player.vel.multiplyScalar(1.01);} player.vel.x*=0.87;player.vel.z*=0.87;
+if(keys.Space&&player.onGround){player.vel.y=10; player.onGround=false;}
+player.vel.y-=26*dt; let np=player.pos.clone().addScaledVector(player.vel,dt); if(np.y<1){np.y=1;player.vel.y=0;player.onGround=true;} if(!collide(np))player.pos.copy(np); else {player.vel.x*=.2;player.vel.z*=.2;}
+for(const p of pads){if(Math.hypot(player.pos.x-p.x,player.pos.z-p.z)<2.6&&player.pos.y<2.1) player.vel.y=19;}
+for(const t of teles){if(player.pos.distanceTo(t.a)<2)player.pos.copy(t.b.clone().add(new THREE.Vector3(0,1,0))); else if(player.pos.distanceTo(t.b)<2)player.pos.copy(t.a.clone().add(new THREE.Vector3(0,1,0)));}
+for(const p of pickups){if(!p.live&&now>p.respawn){p.live=true;p.mesh.visible=true;} if(p.live&&player.pos.distanceTo(p.mesh.position)<2.2){if(p.type==='health')player.health=Math.min(100,player.health+35); if(p.type==='armor')player.armor=Math.min(100,player.armor+40); if(p.type==='ammo')for(const w of weapons)w.reserve+=20; if(p.type==='bonus')player.kills++; p.live=false;p.mesh.visible=false;p.respawn=now+12000;}}
+if(firing)shoot();
+}else if(now>player.respawnAt&&!gameOver){player.alive=true;player.health=100;player.armor=75;player.pos.set((Math.random()-.5)*60,2,(Math.random()-.5)*60);}
+for(const b of bots){if(!b.alive){if(now>b.respawn){b.alive=true;b.health=100;b.pos.set((Math.random()-.5)*70,1,(Math.random()-.5)*70);b.mesh.visible=true;}continue;} const to=player.pos.clone().sub(b.pos); const dist=to.length();
+if(dist<45&&player.alive){to.normalize(); b.vel.add(to.multiplyScalar(8*dt)); if(now>b.cool&&dist<35&&Math.random()<0.5){b.cool=now+350+Math.random()*320; if(Math.random()<0.72)hurt(8+Math.random()*7,b.name);} } else {if(Math.random()<0.02)b.target.set((Math.random()-.5)*90,1,(Math.random()-.5)*90); const tdir=b.target.clone().sub(b.pos); if(tdir.length()>1)b.vel.add(tdir.normalize().multiplyScalar(5*dt));}
+ b.vel.multiplyScalar(0.9); b.pos.addScaledVector(b.vel,dt); b.mesh.position.copy(b.pos).add(new THREE.Vector3(0,1,0));}
+camera.position.copy(player.pos).add(new THREE.Vector3(0,1.4-(player.crouch?.55:0),0)); camera.rotation.order='YXZ'; camera.rotation.y=player.yaw; camera.rotation.x=player.pitch; camera.updateProjectionMatrix();
+healthFill.style.width=Math.max(0,player.health)+'%'; armorFill.style.width=Math.max(0,player.armor)+'%'; const w=weapons[player.weapon]; ammoEl.textContent=`${w.clip} / ${w.reserve}`;
+scoreEl.textContent=`Score: ${player.kills} | Time: ${Math.max(0,Math.floor(timeLeft/60))}:${String(Math.max(0,Math.floor(timeLeft%60))).padStart(2,'0')}`;
+scoreboard.innerHTML=`<h3>Scoreboard</h3><div>You: ${player.kills}</div>`+bots.map(b=>`<div>${b.name}: ${b.alive?'Alive':'Respawning'}</div>`).join('');
+renderer.render(scene,camera);
+}
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+loop();
+</script>
+</body>
+</html>
